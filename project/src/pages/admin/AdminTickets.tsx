@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback } from 'react'
-import { Search, Loader2, CheckCircle, XCircle, Eye, Filter, Download, FileText, Image as ImageIcon, Mail, Printer } from 'lucide-react'
+import { Search, Loader2, CheckCircle, XCircle, Eye, Filter, Download, FileText, Image as ImageIcon, Mail, Printer, ArrowUpCircle, Upload } from 'lucide-react'
 import { supabase, STORAGE_BUCKET, supabaseUrl } from '../../lib/supabase'
-import { TicketRequest, TicketWithRelations, TicketStatus } from '../../types'
+import { PaymentMethod, TableSeat, TicketRequest, TicketWithRelations, TicketStatus } from '../../types'
 import { Link, useNavigate } from 'react-router-dom'
 
 type FilterStatus = 'all' | TicketStatus
@@ -23,9 +23,23 @@ interface PaymentMethodAccounting {
   collectedAmount: number
 }
 
+interface TicketUpgrade {
+  id: string
+  ticket_id: string
+  from_table_id: string
+  to_table_id: string
+  payment_method_id: string
+  payment_proof_path: string
+  amount: number
+  created_at: string
+}
+
 export default function AdminTickets({ view = 'tickets' }: { view?: AdminTicketsView }) {
   const [tickets, setTickets] = useState<TicketWithRelations[]>([])
   const [requests, setRequests] = useState<TicketRequest[]>([])
+  const [upgrades, setUpgrades] = useState<TicketUpgrade[]>([])
+  const [ticketTypes, setTicketTypes] = useState<TableSeat[]>([])
+  const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([])
   const [loading, setLoading] = useState(true)
   const [ticketError, setTicketError] = useState<string | null>(null)
   const [ticketsLoadError, setTicketsLoadError] = useState<string | null>(null)
@@ -40,6 +54,12 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
   const [proofUrl, setProofUrl] = useState<string | null>(null)
   const [actionLoading, setActionLoading] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
+  const [upgradeError, setUpgradeError] = useState<string | null>(null)
+  const [upgradeLedgerError, setUpgradeLedgerError] = useState<string | null>(null)
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false)
+  const [upgradeTableId, setUpgradeTableId] = useState('')
+  const [upgradePaymentMethodId, setUpgradePaymentMethodId] = useState('')
+  const [upgradeProof, setUpgradeProof] = useState<File | null>(null)
 
   const loadTickets = useCallback(() => {
     setLoading(true)
@@ -62,10 +82,16 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
 
   const loadRequests = useCallback(async () => {
     setRequestsLoading(true)
-    const { data, error } = await supabase
+    const [{ data, error }, { data: upgradeData, error: upgradeError }] = await Promise.all([
+      supabase
       .from('ticket_requests')
       .select('*, table:tables(*), payment_method:payment_methods(*), ticket:tickets(qr_token), tranches:ticket_payment_tranches(*)')
-      .order('created_at', { ascending: false })
+      .order('created_at', { ascending: false }),
+      supabase
+        .from('ticket_upgrades')
+        .select('*')
+        .order('created_at', { ascending: false }),
+    ])
 
     if (error) {
       setRequestError(error.message)
@@ -75,13 +101,39 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
       setRequestError(null)
       setRequestsLoadError(null)
     }
+    if (upgradeError) {
+      setUpgradeLedgerError(upgradeError.message)
+      setUpgrades([])
+    } else {
+      setUpgradeLedgerError(null)
+      setUpgrades((upgradeData || []) as TicketUpgrade[])
+    }
     setRequestsLoading(false)
+  }, [])
+
+  const loadUpgradeOptions = useCallback(async () => {
+    const [{ data: tableData, error: tableError }, { data: paymentData, error: paymentError }] = await Promise.all([
+      supabase.from('tables').select('*').eq('is_active', true).order('price', { ascending: true }),
+      supabase.from('payment_methods').select('*').eq('is_active', true).order('name', { ascending: true }),
+    ])
+
+    if (tableError) {
+      setUpgradeError(`Impossible de charger les types de billet : ${tableError.message}`)
+      return
+    }
+    if (paymentError) {
+      setUpgradeError(`Impossible de charger les modes de paiement : ${paymentError.message}`)
+      return
+    }
+    setTicketTypes((tableData || []) as TableSeat[])
+    setPaymentMethods((paymentData || []) as PaymentMethod[])
   }, [])
 
   useEffect(() => {
     loadTickets()
     loadRequests()
-  }, [loadTickets, loadRequests])
+    loadUpgradeOptions()
+  }, [loadTickets, loadRequests, loadUpgradeOptions])
 
   const loadProofUrl = async (path: string | null) => {
     if (!path) { setProofUrl(null); return }
@@ -106,6 +158,76 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
     setActionLoading(false)
     setShowRejectModal(false)
     setRejectNotes('')
+  }
+
+  const openUpgradeModal = (ticket: TicketWithRelations) => {
+    setSelectedTicket(ticket)
+    setUpgradeError(null)
+    setUpgradeProof(null)
+    setUpgradeTableId('')
+    setUpgradePaymentMethodId(paymentMethods[0]?.id || '')
+    setShowUpgradeModal(true)
+  }
+
+  const upgradeTicket = async () => {
+    if (!selectedTicket || !upgradeProof) {
+      setUpgradeError('Sélectionnez une preuve de paiement avant de continuer.')
+      return
+    }
+
+    const currentPrice = Number(selectedTicket.table?.price)
+    const targetTable = ticketTypes.find(table => table.id === upgradeTableId)
+    if (!targetTable || Number(targetTable.price) <= currentPrice) {
+      setUpgradeError('Le type choisi doit être plus cher que le type actuel.')
+      return
+    }
+    if (!upgradePaymentMethodId) {
+      setUpgradeError('Sélectionnez le mode de paiement utilisé.')
+      return
+    }
+    if (!['image/jpeg', 'image/png', 'image/webp', 'application/pdf'].includes(upgradeProof.type)) {
+      setUpgradeError('La preuve doit être une image JPG, PNG, WebP ou un PDF.')
+      return
+    }
+    if (upgradeProof.size > 10 * 1024 * 1024) {
+      setUpgradeError('La preuve ne doit pas dépasser 10 Mo.')
+      return
+    }
+
+    setActionLoading(true)
+    setUpgradeError(null)
+    const safeFileName = upgradeProof.name.replace(/[^a-zA-Z0-9._-]/g, '_')
+    const proofPath = `ticket-upgrades/${selectedTicket.id}/${crypto.randomUUID()}-${safeFileName}`
+    const { error: uploadError } = await supabase.storage.from(STORAGE_BUCKET).upload(proofPath, upgradeProof, {
+      contentType: upgradeProof.type,
+      upsert: false,
+    })
+    if (uploadError) {
+      setUpgradeError(`Impossible d’envoyer la preuve : ${uploadError.message}`)
+      setActionLoading(false)
+      return
+    }
+
+    const { error } = await supabase.rpc('upgrade_ticket', {
+      p_ticket_id: selectedTicket.id,
+      p_new_table_id: targetTable.id,
+      p_payment_method_id: upgradePaymentMethodId,
+      p_payment_proof_path: proofPath,
+    })
+    if (error) {
+      const { error: cleanupError } = await supabase.storage.from(STORAGE_BUCKET).remove([proofPath])
+      setUpgradeError(
+        `L’upgrade n’a pas été enregistré : ${error.message}${cleanupError ? ` La preuve envoyée n’a pas pu être supprimée : ${cleanupError.message}` : ''}`,
+      )
+      setActionLoading(false)
+      return
+    }
+
+    setShowUpgradeModal(false)
+    setSelectedTicket(null)
+    setUpgradeProof(null)
+    await Promise.all([loadTickets(), loadRequests()])
+    setActionLoading(false)
   }
 
   const sendDecisionPush = async (requestId: string) => {
@@ -201,12 +323,24 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
     return accounting
   }
   const linkedTicketIds = new Set(requests.flatMap(request => request.ticket_id ? [request.ticket_id] : []))
+  const upgradesByTicket = new Map<string, TicketUpgrade[]>()
+  upgrades.forEach(upgrade => {
+    const ticketUpgrades = upgradesByTicket.get(upgrade.ticket_id) || []
+    ticketUpgrades.push(upgrade)
+    upgradesByTicket.set(upgrade.ticket_id, ticketUpgrades)
+  })
 
   requests.forEach(request => {
     if (request.status === 'rejected') return
-    const accounting = getTableAccounting(request.table_id, request.table?.name)
-    accounting.expectedAmount += Number(request.target_amount) || 0
-    accounting.collectedAmount += Number(request.approved_amount) || 0
+    const linkedTicket = request.ticket_id ? tickets.find(ticket => ticket.id === request.ticket_id) : undefined
+    const tableId = linkedTicket?.table_id || request.table_id
+    const tableName = linkedTicket?.table?.name || request.table?.name
+    const accounting = getTableAccounting(tableId, tableName)
+    accounting.expectedAmount += linkedTicket
+      ? (Number(linkedTicket.table?.price) || 0) * (Number(linkedTicket.quantity) || 0)
+      : Number(request.target_amount) || 0
+    accounting.collectedAmount += (Number(request.approved_amount) || 0) +
+      (upgradesByTicket.get(request.ticket_id || '') || []).reduce((total, upgrade) => total + (Number(upgrade.amount) || 0), 0)
   })
 
   tickets.forEach(ticket => {
@@ -250,6 +384,10 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
       request.payment_method?.name,
       Number(request.approved_amount) || 0,
     )
+  })
+  upgrades.forEach(upgrade => {
+    const paymentMethod = paymentMethods.find(method => method.id === upgrade.payment_method_id)
+    addPaymentAmount(upgrade.payment_method_id, paymentMethod?.name, Number(upgrade.amount) || 0)
   })
 
   tickets.forEach(ticket => {
@@ -613,9 +751,9 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
 
       {view === 'tickets' && (
       <>
-      {(requestsLoadError || ticketsLoadError) && (
+      {(requestsLoadError || ticketsLoadError || upgradeLedgerError) && (
         <div role="alert" className="mb-5 rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-700">
-          Comptabilité indisponible : {requestsLoadError || ticketsLoadError}
+          Comptabilité indisponible : {requestsLoadError || ticketsLoadError || upgradeLedgerError}
         </div>
       )}
       <section className="card mb-6 overflow-hidden">
@@ -627,7 +765,7 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
         </div>
         {requestsLoading || loading ? (
           <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-primary-600" /></div>
-        ) : requestsLoadError || ticketsLoadError ? (
+        ) : requestsLoadError || ticketsLoadError || upgradeLedgerError ? (
           <p className="p-6 text-center text-sm text-gray-500">Les données sont incomplètes ; les totaux ne peuvent pas être calculés.</p>
         ) : tableAccounting.length === 0 ? (
           <p className="p-6 text-center text-sm text-gray-500">Aucune comptabilité disponible.</p>
@@ -668,7 +806,7 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
         </div>
         {requestsLoading || loading ? (
           <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-primary-600" /></div>
-        ) : requestsLoadError || ticketsLoadError ? (
+        ) : requestsLoadError || ticketsLoadError || upgradeLedgerError ? (
           <p className="p-6 text-center text-sm text-gray-500">Les données sont incomplètes ; les totaux ne peuvent pas être calculés.</p>
         ) : paymentMethodAccounting.length === 0 ? (
           <p className="p-6 text-center text-sm text-gray-500">Aucun paiement encaissé.</p>
@@ -797,14 +935,25 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
                             </>
                           )}
                           {ticket.status === 'approved' && (
-                            <button
-                              onClick={() => updateStatus(ticket, 'pending')}
-                              className="btn-secondary text-xs sm:text-sm px-2 sm:px-3"
-                              disabled={actionLoading}
-                            >
-                              <span className="hidden sm:inline">Remettre en attente</span>
-                              <span className="sm:hidden">Attente</span>
-                            </button>
+                            <>
+                              <button
+                                onClick={() => openUpgradeModal(ticket)}
+                                className="btn-primary text-xs sm:text-sm flex items-center gap-1 px-2 sm:px-3"
+                                disabled={actionLoading}
+                                title="Upgrader le billet avec preuve de paiement"
+                              >
+                                <ArrowUpCircle className="h-4 w-4" />
+                                <span>Upgrade</span>
+                              </button>
+                              <button
+                                onClick={() => updateStatus(ticket, 'pending')}
+                                className="btn-secondary text-xs sm:text-sm px-2 sm:px-3"
+                                disabled={actionLoading}
+                              >
+                                <span className="hidden sm:inline">Remettre en attente</span>
+                                <span className="sm:hidden">Attente</span>
+                              </button>
+                            </>
                           )}
                         </div>
                       </td>
@@ -908,6 +1057,122 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
                     </button>
                   </div>
                 )}
+                {selectedTicket.status === 'approved' && (
+                  <button
+                    onClick={() => openUpgradeModal(selectedTicket)}
+                    className="btn-primary w-full flex items-center justify-center gap-2"
+                    disabled={actionLoading}
+                  >
+                    <ArrowUpCircle className="h-5 w-5" />
+                    Upgrader le billet
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showUpgradeModal && selectedTicket && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4"
+          onClick={() => { if (!actionLoading) setShowUpgradeModal(false) }}
+        >
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white" onClick={event => event.stopPropagation()}>
+            <div className="p-4 sm:p-6">
+              <div className="mb-4 flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold text-gray-900">Upgrader le billet</h2>
+                  <p className="mt-1 text-sm text-gray-500">{selectedTicket.full_name} · {selectedTicket.table?.name || 'Type actuel indisponible'}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowUpgradeModal(false)}
+                  disabled={actionLoading}
+                  className="text-gray-400 hover:text-gray-600"
+                  aria-label="Fermer"
+                >
+                  <XCircle className="h-5 w-5" />
+                </button>
+              </div>
+
+              {upgradeError && <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{upgradeError}</div>}
+
+              <div className="mb-4 rounded-lg bg-gray-50 p-3 text-sm">
+                <p>Type actuel : <strong>{selectedTicket.table?.name || 'Indisponible'}</strong></p>
+                <p>Prix actuel : {((Number(selectedTicket.table?.price) || 0) * selectedTicket.quantity).toLocaleString('fr-FR')} F pour {selectedTicket.quantity} place(s)</p>
+              </div>
+
+              <div className="space-y-4">
+                <div>
+                  <label htmlFor="upgrade-table" className="mb-1.5 block text-sm font-medium text-gray-700">Nouveau type de billet</label>
+                  <select
+                    id="upgrade-table"
+                    value={upgradeTableId}
+                    onChange={event => setUpgradeTableId(event.target.value)}
+                    className="input-field"
+                    disabled={actionLoading}
+                  >
+                    <option value="">Choisir un type plus cher</option>
+                    {ticketTypes
+                      .filter(table => Number(table.price) > (Number(selectedTicket.table?.price) || 0))
+                      .map(table => (
+                        <option key={table.id} value={table.id}>
+                          {table.name} — {(Number(table.price) * selectedTicket.quantity).toLocaleString('fr-FR')} F
+                        </option>
+                      ))}
+                  </select>
+                  {!ticketTypes.some(table => Number(table.price) > (Number(selectedTicket.table?.price) || 0)) && (
+                    <p className="mt-1 text-xs text-amber-700">Aucun type actif plus cher n’est disponible.</p>
+                  )}
+                  {upgradeTableId && (() => {
+                    const targetTable = ticketTypes.find(table => table.id === upgradeTableId)
+                    const extraAmount = targetTable
+                      ? (Number(targetTable.price) - (Number(selectedTicket.table?.price) || 0)) * selectedTicket.quantity
+                      : 0
+                    return <p className="mt-1 text-sm font-semibold text-primary-700">Supplément à justifier : {extraAmount.toLocaleString('fr-FR')} F</p>
+                  })()}
+                </div>
+
+                <div>
+                  <label htmlFor="upgrade-payment-method" className="mb-1.5 block text-sm font-medium text-gray-700">Mode de paiement du supplément</label>
+                  <select
+                    id="upgrade-payment-method"
+                    value={upgradePaymentMethodId}
+                    onChange={event => setUpgradePaymentMethodId(event.target.value)}
+                    className="input-field"
+                    disabled={actionLoading}
+                  >
+                    <option value="">Choisir un mode de paiement</option>
+                    {paymentMethods.map(method => <option key={method.id} value={method.id}>{method.name}</option>)}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="upgrade-proof" className="mb-1.5 block text-sm font-medium text-gray-700">Preuve de paiement (obligatoire)</label>
+                  <input
+                    id="upgrade-proof"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,application/pdf"
+                    onChange={event => setUpgradeProof(event.target.files?.[0] || null)}
+                    className="input-field"
+                    disabled={actionLoading}
+                  />
+                  <p className="mt-1 text-xs text-gray-500">JPG, PNG, WebP ou PDF · 10 Mo maximum</p>
+                  {upgradeProof && <p className="mt-1 text-xs text-gray-600">{upgradeProof.name}</p>}
+                </div>
+              </div>
+
+              <div className="mt-6 flex gap-3">
+                <button type="button" onClick={() => setShowUpgradeModal(false)} className="btn-secondary flex-1" disabled={actionLoading}>Annuler</button>
+                <button
+                  type="button"
+                  onClick={upgradeTicket}
+                  className="btn-primary flex flex-1 items-center justify-center gap-2"
+                  disabled={actionLoading || !upgradeTableId || !upgradePaymentMethodId || !upgradeProof}
+                >
+                  {actionLoading ? <Loader2 className="h-5 w-5 animate-spin" /> : <><Upload className="h-4 w-4" /> Confirmer l’upgrade</>}
+                </button>
               </div>
             </div>
           </div>
