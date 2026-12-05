@@ -8,6 +8,7 @@
     { "source": "/ticket/:token", "destination": "/index.html" },
     { "source": "/payment-receipt/:token", "destination": "/index.html" },
     { "source": "/admin", "destination": "/index.html" },
-    { "source": "/admin/:section", "destination": "/index.html" }
+    { "source": "/admin/:section", "destination": "/index.html" },
+    { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
