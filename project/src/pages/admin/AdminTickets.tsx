@@ -60,6 +60,10 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
   const [upgradeTableId, setUpgradeTableId] = useState('')
   const [upgradePaymentMethodId, setUpgradePaymentMethodId] = useState('')
   const [upgradeProof, setUpgradeProof] = useState<File | null>(null)
+  const [installmentRequest, setInstallmentRequest] = useState<TicketRequest | null>(null)
+  const [installmentAmount, setInstallmentAmount] = useState('')
+  const [installmentProof, setInstallmentProof] = useState<File | null>(null)
+  const [installmentError, setInstallmentError] = useState<string | null>(null)
 
   const loadTickets = useCallback(() => {
     setLoading(true)
@@ -294,6 +298,74 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
     await Promise.all([loadRequests(), loadTickets()])
     if (pushError || pushData?.status === 'failed') setRequestError('Échec d’envoi')
     else if (decisionData?.remaining_amount === 0) setRequestError(null)
+    setActionLoading(false)
+  }
+
+  const openAddInstallment = (request: TicketRequest) => {
+    setInstallmentRequest(request)
+    setInstallmentAmount('')
+    setInstallmentProof(null)
+    setInstallmentError(null)
+  }
+
+  const addInstallment = async () => {
+    if (!installmentRequest || !installmentProof) {
+      setInstallmentError('Sélectionnez une preuve de paiement avant de continuer.')
+      return
+    }
+
+    const amount = Number(installmentAmount)
+    const remaining = Math.max(0, Number(installmentRequest.target_amount) - Number(installmentRequest.approved_amount))
+    const roundedAmount = Math.round(amount * 100) / 100
+    if (!Number.isFinite(amount) || roundedAmount <= 0 || roundedAmount > remaining) {
+      setInstallmentError(`Le montant doit être supérieur à 0 et ne pas dépasser le solde de ${remaining.toLocaleString('fr-FR')} F.`)
+      return
+    }
+    if (!['image/jpeg', 'image/png', 'image/webp', 'application/pdf'].includes(installmentProof.type)) {
+      setInstallmentError('La preuve doit être une image JPG, PNG, WebP ou un PDF.')
+      return
+    }
+    if (installmentProof.size > 10 * 1024 * 1024) {
+      setInstallmentError('La preuve ne doit pas dépasser 10 Mo.')
+      return
+    }
+
+    setActionLoading(true)
+    setInstallmentError(null)
+    const safeFileName = installmentProof.name.replace(/[^a-zA-Z0-9._-]/g, '_')
+    const proofPath = `ticket-payment-tranches/${installmentRequest.id}/${crypto.randomUUID()}-${safeFileName}`
+    const { error: uploadError } = await supabase.storage.from(STORAGE_BUCKET).upload(proofPath, installmentProof, {
+      contentType: installmentProof.type,
+      upsert: false,
+    })
+    if (uploadError) {
+      setInstallmentError(`Impossible d’envoyer la preuve : ${uploadError.message}`)
+      setActionLoading(false)
+      return
+    }
+
+    const { data, error } = await supabase.rpc('admin_add_ticket_payment_tranche', {
+      p_request_id: installmentRequest.id,
+      p_amount: amount,
+      p_payment_proof_path: proofPath,
+    })
+    if (error) {
+      const { error: cleanupError } = await supabase.storage.from(STORAGE_BUCKET).remove([proofPath])
+      setInstallmentError(
+        `Le versement n’a pas été enregistré : ${error.message}${cleanupError ? ` La preuve envoyée n’a pas pu être supprimée : ${cleanupError.message}` : ''}`,
+      )
+      setActionLoading(false)
+      return
+    }
+
+    setInstallmentRequest(null)
+    const { data: pushData, error: pushError } = await supabase.functions.invoke('send-ticket-decision-push', {
+      body: { request_id: installmentRequest.id, tranche_id: data?.tranche_id },
+    })
+    await Promise.all([loadRequests(), loadTickets()])
+    if (pushError || pushData?.status === 'failed') {
+      setRequestError('Versement enregistré, mais la notification push n’a pas pu être envoyée.')
+    }
     setActionLoading(false)
   }
 
@@ -726,6 +798,11 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
                                 <XCircle className="h-4 w-4" /> Refuser
                               </button>
                             </>
+                          )}
+                          {request.status === 'pending' && request.payment_mode === 'installment' && Number(request.approved_amount) < Number(request.target_amount) && (
+                            <button onClick={() => openAddInstallment(request)} className="btn-primary px-3 py-2 text-xs" disabled={actionLoading}>
+                              Ajouter un versement
+                            </button>
                           )}
                           {request.status !== 'pending' && request.push_status !== 'sent' && (
                             <button onClick={() => sendDecisionPush(request.id)} className="btn-secondary px-3 py-2 text-xs" disabled={actionLoading}>
@@ -1172,6 +1249,65 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
                   disabled={actionLoading || !upgradeTableId || !upgradePaymentMethodId || !upgradeProof}
                 >
                   {actionLoading ? <Loader2 className="h-5 w-5 animate-spin" /> : <><Upload className="h-4 w-4" /> Confirmer l’upgrade</>}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {installmentRequest && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4"
+          onClick={() => { if (!actionLoading) setInstallmentRequest(null) }}
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-white" onClick={event => event.stopPropagation()}>
+            <div className="p-4 sm:p-6">
+              <h2 className="text-lg font-bold text-gray-900">Ajouter un versement</h2>
+              <p className="mt-1 text-sm text-gray-500">{installmentRequest.full_name} · {installmentRequest.table?.name || 'Type indisponible'}</p>
+              <div className="my-4 rounded-lg bg-gray-50 p-3 text-sm">
+                <p>Déjà validé : <strong>{Number(installmentRequest.approved_amount).toLocaleString('fr-FR')} F</strong></p>
+                <p>Solde restant : <strong>{Math.max(0, Number(installmentRequest.target_amount) - Number(installmentRequest.approved_amount)).toLocaleString('fr-FR')} F</strong></p>
+              </div>
+              {installmentError && <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{installmentError}</div>}
+              <div className="space-y-4">
+                <div>
+                  <label htmlFor="installment-amount" className="mb-1.5 block text-sm font-medium text-gray-700">Montant reçu (F)</label>
+                  <input
+                    id="installment-amount"
+                    type="number"
+                    min="0.01"
+                    max={Math.max(0, Number(installmentRequest.target_amount) - Number(installmentRequest.approved_amount))}
+                    step="0.01"
+                    value={installmentAmount}
+                    onChange={event => setInstallmentAmount(event.target.value)}
+                    className="input-field"
+                    disabled={actionLoading}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="installment-proof" className="mb-1.5 block text-sm font-medium text-gray-700">Preuve de paiement (obligatoire)</label>
+                  <input
+                    id="installment-proof"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,application/pdf"
+                    onChange={event => setInstallmentProof(event.target.files?.[0] || null)}
+                    className="input-field"
+                    disabled={actionLoading}
+                  />
+                  <p className="mt-1 text-xs text-gray-500">JPG, PNG, WebP ou PDF · 10 Mo maximum</p>
+                  {installmentProof && <p className="mt-1 text-xs text-gray-600">{installmentProof.name}</p>}
+                </div>
+              </div>
+              <div className="mt-6 flex gap-3">
+                <button type="button" onClick={() => setInstallmentRequest(null)} className="btn-secondary flex-1" disabled={actionLoading}>Annuler</button>
+                <button
+                  type="button"
+                  onClick={addInstallment}
+                  className="btn-primary flex flex-1 items-center justify-center gap-2"
+                  disabled={actionLoading || !installmentAmount || !installmentProof}
+                >
+                  {actionLoading ? <Loader2 className="h-5 w-5 animate-spin" /> : <><Upload className="h-4 w-4" /> Enregistrer le versement</>}
                 </button>
               </div>
             </div>
