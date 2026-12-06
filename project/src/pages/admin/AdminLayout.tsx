@@ -88,15 +88,15 @@ export default function AdminLayout() {
       </header>
 
       {/* Mobile Bottom Tab Bar */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-gray-900 z-30 border-t border-gray-800 safe-area-pb">
-        <div className="flex items-center justify-around px-1 py-1.5">
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 overflow-x-auto bg-gray-900 z-30 border-t border-gray-800 safe-area-pb">
+        <div className="flex min-w-max items-center px-1 py-1.5">
           {navItems.map(item => (
             <NavLink
               key={item.to}
               to={item.to}
               end={item.end}
               className={({ isActive }) =>
-                `flex flex-col items-center gap-0.5 px-1.5 py-1 rounded-lg text-[10px] font-medium transition-colors min-w-0 flex-1 ${
+                `flex min-w-[4.5rem] shrink-0 flex-col items-center gap-0.5 rounded-lg px-1.5 py-1 text-[10px] font-medium transition-colors ${
                   isActive
                     ? 'text-accent-400'
                     : 'text-gray-500'

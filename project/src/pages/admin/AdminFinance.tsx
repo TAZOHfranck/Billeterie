@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react'
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDownLeft, ArrowUpRight, Coins, Loader2, Plus, TrendingDown, TrendingUp, Wallet, X } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { supabase } from '../../lib/supabase'
@@ -63,6 +63,21 @@ function monthKey(date: Date) {
 }
 
 function TrendChart({ records, period }: { records: FinanceRecord[]; period: Period }) {
+  const chartContainer = useRef<HTMLDivElement>(null)
+  const [containerWidth, setContainerWidth] = useState(720)
+
+  useEffect(() => {
+    const element = chartContainer.current
+    if (!element) return
+
+    const observer = new ResizeObserver(entries => {
+      const width = Math.floor(entries[0]?.contentRect.width || 0)
+      if (width > 0) setContainerWidth(width)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
   const today = new Date()
   today.setHours(0, 0, 0, 0)
   const monthly = period === '365' || period === 'all'
@@ -115,10 +130,14 @@ function TrendChart({ records, period }: { records: FinanceRecord[]; period: Per
   const left = 44
   const top = 14
   const chartHeight = 178
-  const step = Math.max(22, 666 / Math.min(keys.length, 30))
-  const chartWidth = step * keys.length
-  const svgWidth = left + chartWidth + 10
+  const keepLongHistoryScrollable = period === 'all' && keys.length > 24
+  const svgWidth = keepLongHistoryScrollable
+    ? Math.max(720, keys.length * 22)
+    : Math.max(280, containerWidth)
+  const chartWidth = svgWidth - left - 10
+  const step = chartWidth / Math.max(keys.length, 1)
   const barWidth = Math.min(12, step * 0.3)
+  const labelInterval = Math.max(Math.ceil(keys.length / 18), Math.ceil(28 / step))
   const labelForKey = (key: string) => {
     const date = new Date(`${key}${monthly ? '-01T00:00:00' : 'T00:00:00'}`)
     if (monthly) return new Intl.DateTimeFormat('fr-FR', { month: 'short', year: '2-digit' }).format(date)
@@ -132,8 +151,14 @@ function TrendChart({ records, period }: { records: FinanceRecord[]; period: Per
         <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" />Entrées</span>
         <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-sm bg-rose-400" />Sorties</span>
       </div>
-      <div className="overflow-x-auto">
-      <svg viewBox={`0 0 ${svgWidth} 232`} className="h-auto w-full" style={{ minWidth: `${Math.min(svgWidth, 720)}px`, width: `${svgWidth}px` }} role="img" aria-label={`Entrées et sorties pour ${period === 'all' ? 'tout l’historique' : `les ${period} derniers jours`}`}>
+      <div ref={chartContainer} className="min-w-0 overflow-x-auto">
+      <svg
+        viewBox={`0 0 ${svgWidth} 232`}
+        className={keepLongHistoryScrollable ? 'block h-auto' : 'block h-auto w-full max-w-full'}
+        style={keepLongHistoryScrollable ? { width: `${svgWidth}px` } : undefined}
+        role="img"
+        aria-label={`Entrées et sorties pour ${period === 'all' ? 'tout l’historique' : `les ${period} derniers jours`}`}
+      >
         {[0, 1, 2, 3].map(index => {
           const y = top + (chartHeight / 3) * index
           const amount = maxAmount * (1 - index / 3)
@@ -157,7 +182,7 @@ function TrendChart({ records, period }: { records: FinanceRecord[]; period: Per
               <rect x={center + 2} y={top + chartHeight - expenseHeight} width={barWidth} height={expenseHeight} rx="3" fill="#fb7185">
                 <title>{labelForKey(key)} : sorties {currency(value.expense)}</title>
               </rect>
-              {(keys.length <= 18 || index % Math.ceil(keys.length / 18) === 0 || index === keys.length - 1) && (
+              {(index % labelInterval === 0 || index === keys.length - 1) && (
                 <text x={center} y={top + chartHeight + 19} textAnchor="middle" fill="#6b7280" fontSize="9">{labelForKey(key)}</text>
               )}
             </g>
@@ -188,7 +213,7 @@ function IncomeComposition({ records }: { records: FinanceRecord[] }) {
   if (!total) return <p className="py-12 text-center text-sm text-gray-500">Aucune entrée sur cette période.</p>
 
   return (
-    <div className="flex flex-col items-center gap-5 sm:flex-row">
+    <div className="flex min-w-0 flex-col items-center gap-5 sm:flex-row">
       <svg viewBox="0 0 180 180" className="h-44 w-44 shrink-0" role="img" aria-label="Répartition des entrées par origine">
         <circle cx="90" cy="90" r="72" fill="none" stroke="#f3f4f6" strokeWidth="22" />
         {sources.map(([origin, amount], index) => {
@@ -215,7 +240,7 @@ function IncomeComposition({ records }: { records: FinanceRecord[] }) {
         <text x="90" y="86" textAnchor="middle" fill="#6b7280" fontSize="11">Entrées</text>
         <text x="90" y="104" textAnchor="middle" fill="#111827" fontSize="13" fontWeight="700">{currency(total)}</text>
       </svg>
-      <ul className="w-full space-y-3">
+      <ul className="w-full min-w-0 space-y-3 sm:w-auto sm:flex-1">
         {sources.map(([origin, amount], index) => (
           <li key={origin} className="flex items-center justify-between gap-3 text-sm">
             <span className="flex min-w-0 items-center gap-2 text-gray-600">
@@ -461,11 +486,11 @@ export default function AdminFinance() {
           <h1 className="mt-1 text-2xl font-bold text-gray-900">Gestion financière</h1>
           <p className="mt-1 text-sm text-gray-500">Recettes de billetterie synchronisées automatiquement ; saisissez les autres opérations.</p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => openForm('income')} className="btn-success inline-flex items-center gap-2">
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <button type="button" onClick={() => openForm('income')} className="btn-success inline-flex w-full items-center justify-center gap-2 sm:w-auto">
             <ArrowDownLeft className="h-4 w-4" /> Ajouter une entrée
           </button>
-          <button type="button" onClick={() => openForm('expense')} className="btn-danger inline-flex items-center gap-2">
+          <button type="button" onClick={() => openForm('expense')} className="btn-danger inline-flex w-full items-center justify-center gap-2 sm:w-auto">
             <ArrowUpRight className="h-4 w-4" /> Ajouter une sortie
           </button>
         </div>
@@ -510,18 +535,20 @@ export default function AdminFinance() {
             </div>
           </section>
 
-          <section className="mb-6 grid gap-4 xl:grid-cols-[1.6fr_1fr]">
-            <div className="card p-4 sm:p-6">
+          <section className="mb-6 grid min-w-0 gap-4 xl:grid-cols-[1.6fr_1fr]">
+            <div className="card min-w-0 p-4 sm:p-6">
               <div className="mb-4 flex items-start gap-3">
                 <div className="rounded-lg bg-emerald-50 p-2"><TrendingUp className="h-5 w-5 text-emerald-600" /></div>
                 <div>
                   <h2 className="font-semibold text-gray-900">Tendance des flux</h2>
-                  <p className="text-xs text-gray-500">Comparaison mensuelle des entrées et sorties · 12 derniers mois</p>
+                  <p className="text-xs text-gray-500">
+                    {period === '30' ? 'Évolution quotidienne' : period === '90' ? 'Évolution hebdomadaire' : period === '365' ? 'Évolution mensuelle · 12 mois' : 'Évolution mensuelle · historique complet'}
+                  </p>
                 </div>
               </div>
               <TrendChart records={periodRecords} period={period} />
             </div>
-            <div className="card p-4 sm:p-6">
+            <div className="card min-w-0 p-4 sm:p-6">
               <div className="mb-2 flex items-start gap-3">
                 <div className="rounded-lg bg-sky-50 p-2"><Coins className="h-5 w-5 text-sky-600" /></div>
                 <div>
@@ -582,7 +609,7 @@ export default function AdminFinance() {
 
       {showForm && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" onClick={() => { if (!saving) setShowForm(false) }}>
-          <div className="w-full max-w-lg rounded-2xl bg-white" onClick={event => event.stopPropagation()}>
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white" onClick={event => event.stopPropagation()}>
             <form onSubmit={saveTransaction} className="p-5 sm:p-6">
               <div className="mb-5 flex items-start justify-between gap-3">
                 <div>
