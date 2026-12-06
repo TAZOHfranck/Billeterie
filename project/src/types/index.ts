@@ -107,3 +107,16 @@ export interface TicketRequest {
   ticket?: { qr_token: string } | null
   tranches?: TicketPaymentTranche[]
 }
+
+export type FinanceFlow = 'income' | 'expense'
+
+export interface FinanceTransaction {
+  id: string
+  flow: FinanceFlow
+  amount: number
+  origin: string
+  reason: string
+  occurred_on: string
+  created_by: string
+  created_at: string
+}

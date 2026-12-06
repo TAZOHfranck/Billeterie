@@ -1,5 +1,5 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
-import { LayoutDashboard, Ticket as TicketIcon, ClipboardList, Table2, CreditCard, Settings, ScanLine, LogOut, QrCode } from 'lucide-react'
+import { LayoutDashboard, Ticket as TicketIcon, ClipboardList, Table2, CreditCard, Settings, ScanLine, LogOut, QrCode, Coins } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 
 const navItems = [
@@ -9,6 +9,7 @@ const navItems = [
   { to: '/admin/scanner', label: 'Scan', icon: ScanLine },
   { to: '/admin/tables', label: 'Tables', icon: Table2 },
   { to: '/admin/payments', label: 'Paiements', icon: CreditCard },
+  { to: '/admin/finance', label: 'Finances', icon: Coins },
   { to: '/admin/settings', label: 'Réglages', icon: Settings },
 ]
 

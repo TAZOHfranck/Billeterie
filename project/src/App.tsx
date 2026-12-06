@@ -16,6 +16,7 @@ import AdminTables from './pages/admin/AdminTables'
 import AdminPaymentMethods from './pages/admin/AdminPaymentMethods'
 import AdminSettings from './pages/admin/AdminSettings'
 import AdminScanner from './pages/admin/AdminScanner'
+import AdminFinance from './pages/admin/AdminFinance'
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { session, isAdmin, loading } = useAuth()
@@ -47,6 +48,7 @@ export default function App() {
         
         <Route path="tables" element={<AdminTables />} />
         <Route path="payments" element={<AdminPaymentMethods />} />
+        <Route path="finance" element={<AdminFinance />} />
         <Route path="settings" element={<AdminSettings />} />
         <Route path="scanner" element={<AdminScanner />} />
       </Route>

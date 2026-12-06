@@ -1256,6 +1256,37 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
         </div>
       )}
 
+      {/* Reject Modal */}
+      {showRejectModal && selectedTicket && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => { setShowRejectModal(false); setRejectNotes('') }}>
+          <div className="bg-white rounded-2xl max-w-md w-full" onClick={e => e.stopPropagation()}>
+            <div className="p-4 sm:p-6">
+              <h2 className="text-lg sm:text-xl font-bold text-gray-900 mb-4">Refuser le billet</h2>
+              <p className="text-sm text-gray-500 mb-4">Ajoutez une raison du refus (visible par le client)</p>
+              <textarea
+                value={rejectNotes}
+                onChange={e => setRejectNotes(e.target.value)}
+                className="input-field min-h-24"
+                placeholder="Ex: Paiement non reçu, montant incorrect..."
+              />
+              <div className="flex gap-3 mt-4">
+                <button onClick={() => { setShowRejectModal(false); setRejectNotes('') }} className="btn-secondary flex-1">
+                  Annuler
+                </button>
+                <button
+                  onClick={() => updateStatus(selectedTicket, 'rejected', rejectNotes)}
+                  className="btn-danger flex-1"
+                  disabled={actionLoading}
+                >
+                  Confirmer le refus
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      </>
+      )}
       {installmentRequest && (
         <div
           className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4"
@@ -1313,38 +1344,6 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
             </div>
           </div>
         </div>
-      )}
-
-      {/* Reject Modal */}
-      {showRejectModal && selectedTicket && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => { setShowRejectModal(false); setRejectNotes('') }}>
-          <div className="bg-white rounded-2xl max-w-md w-full" onClick={e => e.stopPropagation()}>
-            <div className="p-4 sm:p-6">
-              <h2 className="text-lg sm:text-xl font-bold text-gray-900 mb-4">Refuser le billet</h2>
-              <p className="text-sm text-gray-500 mb-4">Ajoutez une raison du refus (visible par le client)</p>
-              <textarea
-                value={rejectNotes}
-                onChange={e => setRejectNotes(e.target.value)}
-                className="input-field min-h-24"
-                placeholder="Ex: Paiement non reçu, montant incorrect..."
-              />
-              <div className="flex gap-3 mt-4">
-                <button onClick={() => { setShowRejectModal(false); setRejectNotes('') }} className="btn-secondary flex-1">
-                  Annuler
-                </button>
-                <button
-                  onClick={() => updateStatus(selectedTicket, 'rejected', rejectNotes)}
-                  className="btn-danger flex-1"
-                  disabled={actionLoading}
-                >
-                  Confirmer le refus
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-      </>
       )}
     </div>
   )
