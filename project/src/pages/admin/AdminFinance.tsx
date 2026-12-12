@@ -30,7 +30,11 @@ interface TicketRequestRecord {
 
 interface TicketRecord {
   id: string
+  full_name: string
   quantity: number
+  promotion_amount: number
+  promotion_applied_at: string | null
+  updated_at: string
   status: string
   created_at: string
   table: { price: number } | null
@@ -278,7 +282,7 @@ export default function AdminFinance() {
       const [manualResult, requestsResult, ticketsResult, upgradesResult] = await Promise.all([
         supabase.from('finance_transactions').select('*').order('occurred_on', { ascending: false }),
         supabase.from('ticket_requests').select('id, ticket_id, payment_mode, target_amount, approved_amount, status, quantity, created_at, decided_at, table:tables(price), payment_method:payment_methods(name), tranches:ticket_payment_tranches(id, amount, status, created_at, decided_at)'),
-        supabase.from('tickets').select('id, quantity, status, created_at, table:tables(price), payment_method:payment_methods(name)'),
+        supabase.from('tickets').select('id, full_name, quantity, promotion_amount, promotion_applied_at, updated_at, status, created_at, table:tables(price), payment_method:payment_methods(name)'),
         supabase.from('ticket_upgrades').select('id, amount, created_at, payment_method:payment_methods(name)'),
       ])
       const queryError = manualResult.error || requestsResult.error || ticketsResult.error || upgradesResult.error
@@ -348,6 +352,23 @@ export default function AdminFinance() {
           source: 'ticket',
         })
       })
+
+      ticketRows
+        .filter(ticket => Number(ticket.promotion_amount) > 0)
+        .forEach(ticket => {
+          const promotionDate = ticket.promotion_applied_at || ticket.updated_at
+          ticketIncome.push({
+            id: `promotion-${ticket.id}`,
+            flow: 'expense',
+            amount: Number(ticket.promotion_amount),
+            origin: 'Billetterie · PROMO',
+            reason: `Réduction accordée · ${ticket.full_name}`,
+            occurred_on: dateOnly(promotionDate),
+            created_by: '',
+            created_at: promotionDate,
+            source: 'ticket',
+          })
+        })
 
       upgradeRows.forEach(upgrade => ticketIncome.push({
         id: `upgrade-${upgrade.id}`,
@@ -499,7 +520,7 @@ export default function AdminFinance() {
       {error && <div role="alert" className="mb-5 rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-700">{error}</div>}
 
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-gray-500">Les paiements de billets, versements approuvés et suppléments sont inclus une seule fois.</p>
+        <p className="text-sm text-gray-500">Les paiements, suppléments et réductions PROMO sont comptabilisés automatiquement.</p>
         <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
           Période
           <select value={period} onChange={event => setPeriod(event.target.value as Period)} className="input-field w-auto py-2">

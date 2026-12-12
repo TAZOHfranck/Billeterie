@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Ticket as TicketIcon, Clock, CheckCircle, XCircle, Users, TrendingUp, Table2, ScanLine, Coins } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
+import { getTicketSeatCount } from '../../lib/ticketSeats'
 
 interface Stats {
   total: number
@@ -53,7 +54,7 @@ export default function AdminDashboard() {
 
       const totalRevenue = tickets
         .filter(t => t.status === 'approved' || t.status === 'used')
-        .reduce((sum, t) => sum + (t.table ? Number(t.table.price) * t.quantity : 0), 0)
+        .reduce((sum, t) => sum + Math.max(0, (t.table ? Number(t.table.price) * t.quantity : 0) - Number(t.promotion_amount || 0)), 0)
 
       const totalAdvances = requests
         .filter(request => request.payment_mode === 'installment')
@@ -67,7 +68,7 @@ export default function AdminDashboard() {
 
       const totalSeats = tickets
         .filter(t => t.status === 'approved' || t.status === 'used')
-        .reduce((sum, t) => sum + t.quantity, 0)
+        .reduce((sum, t) => sum + getTicketSeatCount(t, tables), 0)
 
       setStats({
         total: tickets.length,

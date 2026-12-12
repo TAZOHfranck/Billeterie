@@ -1,10 +1,12 @@
 import { useEffect, useState, useCallback } from 'react'
-import { Search, Loader2, CheckCircle, XCircle, Eye, Filter, Download, FileText, Image as ImageIcon, Mail, Printer, ArrowUpCircle, Upload } from 'lucide-react'
+import { Search, Loader2, CheckCircle, XCircle, Eye, Filter, Download, FileText, Image as ImageIcon, Mail, Printer, ArrowUpCircle, Upload, Pencil } from 'lucide-react'
 import { supabase, STORAGE_BUCKET, supabaseUrl } from '../../lib/supabase'
 import { PaymentMethod, TableSeat, TicketRequest, TicketWithRelations, TicketStatus } from '../../types'
+import { getTicketSeatCount } from '../../lib/ticketSeats'
 import { Link, useNavigate } from 'react-router-dom'
 
 type FilterStatus = 'all' | TicketStatus
+type PromoFilter = 'all' | 'promoted' | 'not_promoted'
 
 type AdminTicketsView = 'reservations' | 'tickets'
 
@@ -48,7 +50,12 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
   const [requestsLoadError, setRequestsLoadError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<FilterStatus>('all')
+  const [tableFilter, setTableFilter] = useState('all')
+  const [promoFilter, setPromoFilter] = useState<PromoFilter>('all')
   const [selectedTicket, setSelectedTicket] = useState<TicketWithRelations | null>(null)
+  const [editingTicket, setEditingTicket] = useState(false)
+  const [ticketEditForm, setTicketEditForm] = useState({ full_name: '', phone: '', table_id: '', quantity: 1, promotion_amount: '0', admin_notes: '' })
+  const [ticketEditError, setTicketEditError] = useState<string | null>(null)
   const [rejectNotes, setRejectNotes] = useState('')
   const [showRejectModal, setShowRejectModal] = useState(false)
   const [proofUrl, setProofUrl] = useState<string | null>(null)
@@ -117,7 +124,7 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
 
   const loadUpgradeOptions = useCallback(async () => {
     const [{ data: tableData, error: tableError }, { data: paymentData, error: paymentError }] = await Promise.all([
-      supabase.from('tables').select('*').eq('is_active', true).order('price', { ascending: true }),
+      supabase.from('tables').select('*').order('price', { ascending: true }),
       supabase.from('payment_methods').select('*').eq('is_active', true).order('name', { ascending: true }),
     ])
 
@@ -162,6 +169,64 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
     setActionLoading(false)
     setShowRejectModal(false)
     setRejectNotes('')
+  }
+
+  const openTicketEdit = (ticket: TicketWithRelations) => {
+    setSelectedTicket(ticket)
+    setTicketEditForm({
+      full_name: ticket.full_name,
+      phone: ticket.phone,
+      table_id: ticket.table_id || '',
+      quantity: ticket.quantity,
+      promotion_amount: String(Number(ticket.promotion_amount) || 0),
+      admin_notes: ticket.admin_notes || '',
+    })
+    setTicketEditError(null)
+    setEditingTicket(true)
+  }
+
+  const saveTicketEdit = async () => {
+    if (!selectedTicket) return
+    const fullName = ticketEditForm.full_name.trim()
+    const phone = ticketEditForm.phone.trim()
+    if (!fullName || !phone || !ticketEditForm.table_id) {
+      setTicketEditError('Le nom, le téléphone et le type de billet sont obligatoires.')
+      return
+    }
+    if (!Number.isInteger(ticketEditForm.quantity) || ticketEditForm.quantity < 1 || ticketEditForm.quantity > 10) {
+      setTicketEditError('Le nombre de billets doit être compris entre 1 et 10.')
+      return
+    }
+    const promotionAmount = Number(ticketEditForm.promotion_amount)
+    const selectedTable = ticketTypes.find(table => table.id === ticketEditForm.table_id)
+    const ticketTotal = Number(selectedTable?.price || 0) * ticketEditForm.quantity
+    if (!Number.isFinite(promotionAmount) || promotionAmount < 0 || promotionAmount > ticketTotal) {
+      setTicketEditError(`La réduction doit être comprise entre 0 et ${ticketTotal.toLocaleString('fr-FR')} F.`)
+      return
+    }
+
+    setActionLoading(true)
+    setTicketEditError(null)
+    const { error } = await supabase.rpc('admin_update_ticket', {
+      p_ticket_id: selectedTicket.id,
+      p_full_name: fullName,
+      p_phone: phone,
+      p_table_id: ticketEditForm.table_id,
+      p_quantity: ticketEditForm.quantity,
+      p_promotion_amount: Math.round(promotionAmount * 100) / 100,
+      p_admin_notes: ticketEditForm.admin_notes.trim(),
+    })
+
+    if (error) {
+      setTicketEditError(`Impossible de modifier le billet : ${error.message}`)
+      setActionLoading(false)
+      return
+    }
+
+    setEditingTicket(false)
+    setSelectedTicket(null)
+    await Promise.all([loadTickets(), loadRequests()])
+    setActionLoading(false)
   }
 
   const openUpgradeModal = (ticket: TicketWithRelations) => {
@@ -374,7 +439,10 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
       t.phone.includes(search) ||
       t.qr_token.toLowerCase().includes(search.toLowerCase())
     const matchesStatus = statusFilter === 'all' || t.status === statusFilter
-    return matchesSearch && matchesStatus
+    const matchesTable = tableFilter === 'all' || t.table_id === tableFilter
+    const hasPromotion = Number(t.promotion_amount) > 0
+    const matchesPromo = promoFilter === 'all' || (promoFilter === 'promoted' ? hasPromotion : !hasPromotion)
+    return matchesSearch && matchesStatus && matchesTable && matchesPromo
   })
 
   const accountingByTable = new Map<string, TableAccounting>()
@@ -409,10 +477,11 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
     const tableName = linkedTicket?.table?.name || request.table?.name
     const accounting = getTableAccounting(tableId, tableName)
     accounting.expectedAmount += linkedTicket
-      ? (Number(linkedTicket.table?.price) || 0) * (Number(linkedTicket.quantity) || 0)
+      ? Math.max(0, (Number(linkedTicket.table?.price) || 0) * (Number(linkedTicket.quantity) || 0) - (Number(linkedTicket.promotion_amount) || 0))
       : Number(request.target_amount) || 0
-    accounting.collectedAmount += (Number(request.approved_amount) || 0) +
+    const requestCollected = (Number(request.approved_amount) || 0) +
       (upgradesByTicket.get(request.ticket_id || '') || []).reduce((total, upgrade) => total + (Number(upgrade.amount) || 0), 0)
+    accounting.collectedAmount += Math.max(0, requestCollected - (Number(linkedTicket?.promotion_amount) || 0))
   })
 
   tickets.forEach(ticket => {
@@ -422,14 +491,15 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
     const accounting = getTableAccounting(ticket.table_id, ticket.table?.name)
     if (ticket.status === 'approved' || ticket.status === 'used') {
       accounting.issuedTickets += 1
-      accounting.places += Number(ticket.quantity) || 0
+      accounting.places += getTicketSeatCount(ticket, ticketTypes)
     }
 
     if (hasReservation) return
     const ticketAmount = Number(ticket.table?.price || 0) * (Number(ticket.quantity) || 0)
-    if (ticket.status !== 'rejected') accounting.expectedAmount += ticketAmount
+    const netTicketAmount = Math.max(0, ticketAmount - (Number(ticket.promotion_amount) || 0))
+    if (ticket.status !== 'rejected') accounting.expectedAmount += netTicketAmount
     if (ticket.status === 'approved' || ticket.status === 'used') {
-      accounting.collectedAmount += ticketAmount
+      accounting.collectedAmount += netTicketAmount
     }
   })
 
@@ -451,10 +521,11 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
   }
 
   requests.forEach(request => {
+    const linkedTicket = request.ticket_id ? tickets.find(ticket => ticket.id === request.ticket_id) : undefined
     addPaymentAmount(
       request.payment_method_id,
       request.payment_method?.name,
-      Number(request.approved_amount) || 0,
+      Math.max(0, (Number(request.approved_amount) || 0) - (Number(linkedTicket?.promotion_amount) || 0)),
     )
   })
   upgrades.forEach(upgrade => {
@@ -464,7 +535,7 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
 
   tickets.forEach(ticket => {
     if (linkedTicketIds.has(ticket.id) || (ticket.status !== 'approved' && ticket.status !== 'used')) return
-    const ticketAmount = Number(ticket.table?.price || 0) * (Number(ticket.quantity) || 0)
+    const ticketAmount = Math.max(0, Number(ticket.table?.price || 0) * (Number(ticket.quantity) || 0) - (Number(ticket.promotion_amount) || 0))
     addPaymentAmount(ticket.payment_method_id, ticket.payment_method?.name, ticketAmount)
   })
 
@@ -491,11 +562,12 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
     ticket.phone,
     ticket.table?.name || '—',
     ticket.payment_method?.name || '—',
-    String(ticket.quantity),
+    String(getTicketSeatCount(ticket, ticketTypes)),
+    `${Number(ticket.promotion_amount || 0).toLocaleString('fr-FR')} F`,
     statusBadge(ticket.status).label,
     new Date(ticket.created_at).toLocaleString('fr-FR'),
   ])
-  const exportHeaders = ['Nom', 'Téléphone', 'Table', 'Paiement', 'Places', 'Statut', 'Date']
+  const exportHeaders = ['Nom', 'Téléphone', 'Table', 'Paiement', 'Places', 'PROMO', 'Statut', 'Date']
   const exportDate = new Date().toLocaleString('fr-FR')
   const escapeHtml = (value: string) => value.replace(/[&<>"']/g, character => ({
     '&': '&amp;',
@@ -552,7 +624,7 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
   const exportPNG = () => {
     setExportError(null)
     try {
-      const columnWidths = [250, 170, 170, 175, 100, 145, 220]
+      const columnWidths = [250, 170, 170, 175, 100, 100, 145, 220]
       const width = columnWidths.reduce((sum, columnWidth) => sum + columnWidth, 0) + 80
       const headerHeight = 62
       const rowHeight = 72
@@ -599,7 +671,7 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
         x += columnWidths[index]
       })
 
-      const rowsToDraw = exportRows.length ? exportRows : [['Aucun billet à afficher.', '', '', '', '', '', '']]
+      const rowsToDraw = exportRows.length ? exportRows : [['Aucun billet à afficher.', '', '', '', '', '', '', '']]
       rowsToDraw.forEach((row, rowIndex) => {
         const rowTop = tableTop + headerHeight + rowIndex * rowHeight
         if (rowIndex % 2 === 1) {
@@ -616,8 +688,8 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
         row.forEach((cell, columnIndex) => {
           const maxChars = Math.max(12, Math.floor((columnWidths[columnIndex] - 22) / 8))
           const lines = cell.match(new RegExp(`.{1,${maxChars}}`, 'gu')) || ['']
-          context.fillStyle = columnIndex === 5 && cell === 'Validé' ? '#15803d' : '#1e293b'
-          context.font = columnIndex === 5 ? '600 13px Arial' : '13px Arial'
+          context.fillStyle = columnIndex === 6 && cell === 'Validé' ? '#15803d' : '#1e293b'
+          context.font = columnIndex === 6 ? '600 13px Arial' : '13px Arial'
           lines.slice(0, 2).forEach((line, lineIndex) => {
             context.fillText(line, x, rowTop + 30 + lineIndex * 19)
           })
@@ -930,6 +1002,25 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
               <option value="used">Utilisés</option>
             </select>
           </div>
+          <select
+            aria-label="Filtrer par type de table"
+            value={tableFilter}
+            onChange={event => setTableFilter(event.target.value)}
+            className="input-field cursor-pointer sm:max-w-xs"
+          >
+            <option value="all">Tous les types de table</option>
+            {ticketTypes.map(table => <option key={table.id} value={table.id}>{table.name}</option>)}
+          </select>
+          <select
+            aria-label="Filtrer par promotion"
+            value={promoFilter}
+            onChange={event => setPromoFilter(event.target.value as PromoFilter)}
+            className="input-field cursor-pointer sm:max-w-xs"
+          >
+            <option value="all">Toutes les promos</option>
+            <option value="promoted">Avec PROMO</option>
+            <option value="not_promoted">Sans PROMO</option>
+          </select>
         </div>
       </div>
 
@@ -967,7 +1058,8 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
                           </div>
                           <div>
                             <p className="font-medium text-gray-900 text-sm">{ticket.full_name}</p>
-                            <p className="text-xs text-gray-500">{ticket.phone} · {ticket.quantity} place(s)</p>
+                            <p className="text-xs text-gray-500">{ticket.phone} · {getTicketSeatCount(ticket, ticketTypes)} place(s)</p>
+                            {Number(ticket.promotion_amount) > 0 && <p className="text-xs font-semibold text-emerald-700">PROMO · −{Number(ticket.promotion_amount).toLocaleString('fr-FR')} F</p>}
                           </div>
                         </div>
                       </td>
@@ -991,6 +1083,13 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
                             title="Voir détails"
                           >
                             <Eye className="w-4 h-4" />
+                          </button>
+                          <button
+                            onClick={() => openTicketEdit(ticket)}
+                            className="p-2 rounded-lg hover:bg-primary-50 text-primary-600 transition-colors"
+                            title="Modifier le billet"
+                          >
+                            <Pencil className="w-4 h-4" />
                           </button>
                           {ticket.status === 'pending' && (
                             <>
@@ -1075,12 +1174,22 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
                   </div>
                   <div className="p-3 rounded-lg bg-gray-50">
                     <p className="text-xs text-gray-400">Places</p>
-                    <p className="font-medium text-gray-900">{selectedTicket.quantity}</p>
+                    <p className="font-medium text-gray-900">{getTicketSeatCount(selectedTicket, ticketTypes)}</p>
                   </div>
                   <div className="p-3 rounded-lg bg-gray-50">
                     <p className="text-xs text-gray-400">Total</p>
                     <p className="font-medium text-gray-900">
                       {selectedTicket.table ? (Number(selectedTicket.table.price) * selectedTicket.quantity).toLocaleString() : 0} F
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-emerald-50">
+                    <p className="text-xs text-emerald-700">PROMO</p>
+                    <p className="font-medium text-emerald-800">−{Number(selectedTicket.promotion_amount || 0).toLocaleString('fr-FR')} F</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-gray-50">
+                    <p className="text-xs text-gray-400">Total net</p>
+                    <p className="font-medium text-gray-900">
+                      {Math.max(0, Number(selectedTicket.table?.price || 0) * selectedTicket.quantity - Number(selectedTicket.promotion_amount || 0)).toLocaleString('fr-FR')} F
                     </p>
                   </div>
                 </div>
@@ -1150,6 +1259,59 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
         </div>
       )}
 
+      {editingTicket && selectedTicket && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" onClick={() => { if (!actionLoading) setEditingTicket(false) }}>
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white" onClick={event => event.stopPropagation()}>
+            <div className="p-4 sm:p-6">
+              <div className="mb-4 flex items-start justify-between">
+                <h2 className="text-lg font-bold text-gray-900">Modifier le billet</h2>
+                <button type="button" onClick={() => setEditingTicket(false)} disabled={actionLoading} className="text-gray-400 hover:text-gray-600" aria-label="Fermer">
+                  <XCircle className="h-5 w-5" />
+                </button>
+              </div>
+              {ticketEditError && <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{ticketEditError}</div>}
+              <div className="space-y-4">
+                <div>
+                  <label htmlFor="ticket-edit-name" className="mb-1.5 block text-sm font-medium text-gray-700">Nom complet</label>
+                  <input id="ticket-edit-name" value={ticketEditForm.full_name} onChange={event => setTicketEditForm({ ...ticketEditForm, full_name: event.target.value })} className="input-field" disabled={actionLoading} />
+                </div>
+                <div>
+                  <label htmlFor="ticket-edit-phone" className="mb-1.5 block text-sm font-medium text-gray-700">Téléphone</label>
+                  <input id="ticket-edit-phone" value={ticketEditForm.phone} onChange={event => setTicketEditForm({ ...ticketEditForm, phone: event.target.value })} className="input-field" disabled={actionLoading} />
+                </div>
+                <div>
+                  <label htmlFor="ticket-edit-table" className="mb-1.5 block text-sm font-medium text-gray-700">Type de billet / table</label>
+                  <select id="ticket-edit-table" value={ticketEditForm.table_id} onChange={event => setTicketEditForm({ ...ticketEditForm, table_id: event.target.value })} className="input-field" disabled={actionLoading}>
+                    <option value="">Choisir un type</option>
+                    {ticketTypes.map(table => <option key={table.id} value={table.id}>{table.name} — {Number(table.price).toLocaleString('fr-FR')} F</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="ticket-edit-quantity" className="mb-1.5 block text-sm font-medium text-gray-700">Quantité de billets</label>
+                  <input id="ticket-edit-quantity" type="number" min="1" max="10" step="1" value={ticketEditForm.quantity} onChange={event => setTicketEditForm({ ...ticketEditForm, quantity: Number(event.target.value) })} className="input-field" disabled={actionLoading} />
+                  <p className="mt-1 text-xs text-gray-500">Le nombre de places est recalculé selon le type (couple / étudiant).</p>
+                </div>
+                <div>
+                  <label htmlFor="ticket-edit-promo" className="mb-1.5 block text-sm font-medium text-gray-700">PROMO / réduction (F CFA)</label>
+                  <input id="ticket-edit-promo" type="number" min="0" max={ticketTypes.find(table => table.id === ticketEditForm.table_id)?.price ? Number(ticketTypes.find(table => table.id === ticketEditForm.table_id)?.price) * ticketEditForm.quantity : undefined} step="0.01" value={ticketEditForm.promotion_amount} onChange={event => setTicketEditForm({ ...ticketEditForm, promotion_amount: event.target.value })} className="input-field" disabled={actionLoading} />
+                  <p className="mt-1 text-xs text-gray-500">Remise fixe sur le billet entier. 0 F signifie aucune promotion.</p>
+                </div>
+                <div>
+                  <label htmlFor="ticket-edit-notes" className="mb-1.5 block text-sm font-medium text-gray-700">Notes admin</label>
+                  <textarea id="ticket-edit-notes" value={ticketEditForm.admin_notes} onChange={event => setTicketEditForm({ ...ticketEditForm, admin_notes: event.target.value })} className="input-field min-h-24" disabled={actionLoading} />
+                </div>
+              </div>
+              <div className="mt-6 flex gap-3">
+                <button type="button" onClick={() => setEditingTicket(false)} className="btn-secondary flex-1" disabled={actionLoading}>Annuler</button>
+                <button type="button" onClick={saveTicketEdit} className="btn-primary flex flex-1 items-center justify-center gap-2" disabled={actionLoading}>
+                  {actionLoading ? <Loader2 className="h-5 w-5 animate-spin" /> : <><CheckCircle className="h-4 w-4" /> Enregistrer</>}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showUpgradeModal && selectedTicket && (
         <div
           className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4"
@@ -1192,14 +1354,14 @@ export default function AdminTickets({ view = 'tickets' }: { view?: AdminTickets
                   >
                     <option value="">Choisir un type plus cher</option>
                     {ticketTypes
-                      .filter(table => Number(table.price) > (Number(selectedTicket.table?.price) || 0))
+                      .filter(table => table.is_active && Number(table.price) > (Number(selectedTicket.table?.price) || 0))
                       .map(table => (
                         <option key={table.id} value={table.id}>
                           {table.name} — {(Number(table.price) * selectedTicket.quantity).toLocaleString('fr-FR')} F
                         </option>
                       ))}
                   </select>
-                  {!ticketTypes.some(table => Number(table.price) > (Number(selectedTicket.table?.price) || 0)) && (
+                  {!ticketTypes.some(table => table.is_active && Number(table.price) > (Number(selectedTicket.table?.price) || 0)) && (
                     <p className="mt-1 text-xs text-amber-700">Aucun type actif plus cher n’est disponible.</p>
                   )}
                   {upgradeTableId && (() => {

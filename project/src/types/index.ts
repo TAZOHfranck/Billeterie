@@ -44,6 +44,8 @@ export interface Ticket {
   qr_token: string
   status: TicketStatus
   quantity: number
+  promotion_amount: number
+  promotion_applied_at: string | null
   admin_notes: string
   scanned_at: string | null
   scanned_by: string | null
